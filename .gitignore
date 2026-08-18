@@ -1,5 +1,6 @@
 ﻿venv/
 data/fashion_mnist_raw/
+data/features_cache/
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
