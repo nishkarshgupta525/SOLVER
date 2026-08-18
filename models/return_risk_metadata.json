@@ -1,0 +1,17 @@
+{
+  "t_star_rf": 0.5,
+  "t_star_f1": 0.4076086956521739,
+  "t_star_recall": 0.5494505494505495,
+  "t_star_precision": 0.32397408207343414,
+  "risk_buckets": {
+    "Low": "< 0.50",
+    "Medium": "0.50 - 0.65",
+    "High": ">= 0.65"
+  },
+  "best_rf_params": {
+    "clf__max_depth": 6,
+    "clf__n_estimators": 200
+  },
+  "cv_roc_auc": 0.6191897552449909,
+  "test_roc_auc": 0.6203081348712416
+}
