@@ -13,7 +13,13 @@
 2. score=0.3748 doc=`doc_delivery_sla_metro`: "Delivery timelines can extend during high-demand sale periods."
 3. score=0.3296 doc=`doc_delivery_sla_nonmetro`: "Some remote locations may experience delays of up to 10 business days due to limited courier coverage."
 
-**[Output-side groundedness guardrail]** top_score=0.4520 >= threshold=0.35 -> GROUNDED, answering
+**[Output-side groundedness guardrail]** two signals, both required:
+
+- Similarity score: 0.4520
+- Required threshold: 0.37 -> PASS
+- Scope-coverage score (weakest salient term `metro`): 1.0000
+- Required threshold: 0.38 -> PASS
+- **Decision: ANSWERED**
 
 **Agent response (MOCK_LLM, structured JSON):**
 ```json

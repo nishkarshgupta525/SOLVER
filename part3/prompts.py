@@ -87,13 +87,33 @@ def compose_blocked_response(matched_pattern: str) -> dict:
     }
 
 
-def compose_ungrounded_response(query: str, top_score: float, threshold: float) -> dict:
+def compose_ungrounded_response(
+    query: str,
+    top_score: float,
+    threshold: float,
+    failed_signal: str = "similarity",
+    weakest_term_score: float | None = None,
+    weakest_term: str | None = None,
+    term_threshold: float | None = None,
+) -> dict:
+    """Groundedness refusal. Names the signal that refused and its numbers, so the
+    transcripts show the actual score/threshold/decision rather than a bare apology."""
+    if failed_signal == "scope" and weakest_term is not None:
+        reason = (
+            f"the term '{weakest_term}' isn't covered anywhere in the policy knowledge base "
+            f"(scope-coverage score {weakest_term_score:.3f}, below the required "
+            f"{term_threshold:.2f})"
+        )
+    else:
+        reason = (
+            f"the closest policy passage isn't similar enough (top retrieved similarity "
+            f"{top_score:.3f}, below the required {threshold:.2f})"
+        )
     return {
         "answer": (
-            f"I don't have a confident, grounded answer for that in the knowledge base "
-            f"(top retrieved similarity {top_score:.3f} is below the required threshold "
-            f"{threshold:.2f}), so I won't guess. Please contact Flipkart support for help "
-            "with this specific question."
+            f"I don't have a grounded answer for that in the knowledge base -- {reason}, "
+            "so I won't guess. Please contact Flipkart support for help with this "
+            "specific question."
         ),
         "source": "policy_kb",
         "confidence": round(top_score, 4),
@@ -118,6 +138,20 @@ def compose_return_risk_response(order_id: int, tool_result: dict) -> dict:
     )
     confidence = max(prob, 1 - prob)
     return {"answer": answer, "source": "return_risk_tool", "confidence": round(confidence, 4)}
+
+
+def compose_missing_order_context_response() -> dict:
+    """A follow-up like "What was the probability?" in a conversation that has no order id
+    carried in state. The agent must say the referent is missing rather than silently
+    falling back to an unrelated policy answer."""
+    return {
+        "answer": (
+            "I don't have an order ID in this conversation yet, so there's no previous "
+            "return-risk result to refer back to. Which order number should I check?"
+        ),
+        "source": "return_risk_tool",
+        "confidence": 0.0,
+    }
 
 
 def compose_order_not_found_response(order_id: int) -> dict:
