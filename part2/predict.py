@@ -17,10 +17,21 @@ DEFAULT_MODEL_PATH = REPO_ROOT / "models" / "product_classifier.pt"
 
 def load_model(model_path: pathlib.Path = DEFAULT_MODEL_PATH):
     checkpoint = torch.load(model_path, map_location="cpu", weights_only=False)
-    backbone = build_frozen_backbone()
-    if checkpoint["fine_tuned"]:
-        unfreeze_late_layers(backbone)
-        backbone.load_state_dict(checkpoint["backbone_state_dict"])
+
+    # Prefer the backbone weights stored in the checkpoint: that path needs no network.
+    # Fall back to torchvision's pretrained download only for older artifacts that were
+    # saved without them.
+    saved_backbone = checkpoint.get("backbone_state_dict")
+    if saved_backbone is not None:
+        backbone = build_frozen_backbone(pretrained=False)
+        if checkpoint["fine_tuned"]:
+            unfreeze_late_layers(backbone)
+        backbone.load_state_dict(saved_backbone)
+    else:
+        backbone = build_frozen_backbone()
+        if checkpoint["fine_tuned"]:
+            unfreeze_late_layers(backbone)
+            backbone.load_state_dict(checkpoint["backbone_state_dict"])
     backbone.eval()
 
     head = ClassifierHead()
