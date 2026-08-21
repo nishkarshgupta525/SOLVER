@@ -13,7 +13,13 @@
 2. score=0.6519 doc=`doc_cod_refund_timeline`: "For Cash on Delivery (COD) orders, refunds are issued to the customer's bank account after the returned item passes a quality check."
 3. score=0.5836 doc=`doc_cod_refund_timeline`: "Customers must share valid bank account details for the COD refund to be processed."
 
-**[Output-side groundedness guardrail]** top_score=0.8721 >= threshold=0.35 -> GROUNDED, answering
+**[Output-side groundedness guardrail]** two signals, both required:
+
+- Similarity score: 0.8721
+- Required threshold: 0.37 -> PASS
+- Scope-coverage score (weakest salient term `process`): 0.6651
+- Required threshold: 0.38 -> PASS
+- **Decision: ANSWERED**
 
 **Agent response (MOCK_LLM, structured JSON):**
 ```json

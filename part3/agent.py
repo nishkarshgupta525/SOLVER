@@ -9,12 +9,18 @@ from typing import Optional, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from part3.guardrails import GROUNDEDNESS_THRESHOLD, check_groundedness, check_prompt_injection
+from part3.guardrails import (
+    GROUNDEDNESS_THRESHOLD,
+    SCOPE_TERM_THRESHOLD,
+    check_groundedness,
+    check_prompt_injection,
+)
 from part3.order_lookup import get_order_features
 from part3.prompts import (
     classify_intent,
     compose_blocked_response,
     compose_image_not_found_response,
+    compose_missing_order_context_response,
     compose_order_not_found_response,
     compose_policy_response,
     compose_product_category_response,
@@ -26,8 +32,17 @@ from part3.prompts import (
 from part3.rag import get_index
 from part3.tools import check_return_risk, classify_product_image
 
-_FOLLOWUP_ORDER_RE = re.compile(r"\b(that order|same order|this order| it \b|again)\b", re.IGNORECASE)
-_RISK_KEYWORD_RE = re.compile(r"\b(risk|return|returned)\b", re.IGNORECASE)
+# A return-risk follow-up is identified by risk-specific vocabulary, deliberately NOT by
+# the word "return": policy questions say "return" constantly ("What is the return window
+# for electronics?", "Can I get my furniture picked up if I want to return it?"), so keying
+# on it would misroute those to the return-risk tool.
+_RISK_TERM_RE = re.compile(r"\b(risk|risky|probability|likelihood|odds)\b", re.IGNORECASE)
+# Anaphoric references, recorded so transcripts can show *why* a turn read as a follow-up.
+# Not required to trigger one -- "What was the probability?" contains no anaphor.
+_ANAPHORA_RE = re.compile(
+    r"\b(that order|same order|this order|that one|again|previous|earlier|last one)\b",
+    re.IGNORECASE,
+)
 
 
 class AgentState(TypedDict, total=False):
@@ -44,6 +59,12 @@ class AgentState(TypedDict, total=False):
 
     retrieved: list
     top_score: Optional[float]
+    weakest_term_score: Optional[float]
+    weakest_term: Optional[str]
+    grounded: Optional[bool]
+    groundedness_failed_signal: Optional[str]
+
+    missing_order_context: bool
 
     tool_result: Optional[dict]
 
@@ -73,14 +94,28 @@ def intent_node(state: AgentState) -> dict:
     order_id = extract_order_id(text)
     image_path = extract_image_path(text) if intent == "product_category" else None
 
+    missing_order_context = False
     if intent == "policy" and order_id is None:
         carried = state.get("carried_last_order_id")
-        if carried is not None and _FOLLOWUP_ORDER_RE.search(text) and _RISK_KEYWORD_RE.search(text):
+        is_risk_followup = bool(_RISK_TERM_RE.search(text))
+        anaphor = _ANAPHORA_RE.search(text)
+        if is_risk_followup and carried is not None:
             intent = "return_risk"
             order_id = carried
             matched_example = (
-                "Example 1 (context carry-over: no explicit order id this turn, "
-                f"reused order id {carried} carried from an earlier turn in this conversation)"
+                "Example 1 (context carry-over: no explicit order id this turn"
+                + (f", anaphoric reference {anaphor.group(0)!r}" if anaphor else "")
+                + f", reused order id {carried} carried from an earlier turn in this "
+                "conversation)"
+            )
+        elif is_risk_followup:
+            # Same phrasing, but this conversation has no order id in state. Say so
+            # explicitly instead of falling through to an unrelated policy answer.
+            intent = "return_risk"
+            missing_order_context = True
+            matched_example = (
+                "Example 1 (return-risk follow-up phrasing, but no order id in this "
+                "conversation's state -- nothing to refer back to)"
             )
 
     return {
@@ -88,6 +123,7 @@ def intent_node(state: AgentState) -> dict:
         "intent_matched_example": matched_example,
         "order_id": order_id,
         "image_path": image_path,
+        "missing_order_context": missing_order_context,
     }
 
 
@@ -106,7 +142,18 @@ def rag_retrieval_node(state: AgentState) -> dict:
     retrieved = [{"doc_id": c.doc_id, "doc_title": c.doc_title, "text": c.text, "score": score}
                  for c, score in results]
     top_score = retrieved[0]["score"] if retrieved else 0.0
-    return {"retrieved": retrieved, "top_score": top_score}
+
+    weakest_term_score, weakest_term, _ = index.score_query_terms(state["user_input"])
+    grounded, failed_signal = check_groundedness(top_score, weakest_term_score)
+
+    return {
+        "retrieved": retrieved,
+        "top_score": top_score,
+        "weakest_term_score": weakest_term_score,
+        "weakest_term": weakest_term,
+        "grounded": grounded,
+        "groundedness_failed_signal": failed_signal,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -114,6 +161,8 @@ def rag_retrieval_node(state: AgentState) -> dict:
 # ---------------------------------------------------------------------------
 def tool_calling_node(state: AgentState) -> dict:
     if state["intent"] == "return_risk":
+        if state.get("missing_order_context"):
+            return {"tool_result": None}
         order_id = state["order_id"]
         if order_id is None:
             return {"tool_result": None}
@@ -151,8 +200,16 @@ def response_generation_node(state: AgentState) -> dict:
 
     if state["intent"] == "policy":
         top_score = state["top_score"] or 0.0
-        if not check_groundedness(top_score, GROUNDEDNESS_THRESHOLD):
-            response = compose_ungrounded_response(state["user_input"], top_score, GROUNDEDNESS_THRESHOLD)
+        if not state.get("grounded"):
+            response = compose_ungrounded_response(
+                state["user_input"],
+                top_score,
+                GROUNDEDNESS_THRESHOLD,
+                failed_signal=state.get("groundedness_failed_signal") or "similarity",
+                weakest_term_score=state.get("weakest_term_score"),
+                weakest_term=state.get("weakest_term"),
+                term_threshold=SCOPE_TERM_THRESHOLD,
+            )
         else:
             top_chunk = state["retrieved"][0]
             response = compose_policy_response(top_chunk["text"], top_score)
@@ -161,8 +218,10 @@ def response_generation_node(state: AgentState) -> dict:
     if state["intent"] == "return_risk":
         order_id = state["order_id"]
         tool_result = state["tool_result"]
-        if order_id is None:
-            response = compose_order_not_found_response(-1)
+        if state.get("missing_order_context"):
+            response = compose_missing_order_context_response()
+        elif order_id is None:
+            response = compose_missing_order_context_response()
         elif tool_result is None:
             response = compose_order_not_found_response(order_id)
         else:

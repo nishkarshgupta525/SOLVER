@@ -32,10 +32,15 @@ def build_transform() -> transforms.Compose:
     ])
 
 
-def build_frozen_backbone() -> nn.Module:
-    """Pretrained ResNet-18 with fc replaced by Identity (outputs 512-d penultimate features).
-    All backbone layers frozen (feature-extraction mode)."""
-    weights = models.ResNet18_Weights.IMAGENET1K_V1
+def build_frozen_backbone(pretrained: bool = True) -> nn.Module:
+    """ResNet-18 with fc replaced by Identity (outputs 512-d penultimate features).
+    All backbone layers frozen (feature-extraction mode).
+
+    `pretrained=False` builds the same architecture without downloading ImageNet weights --
+    used when the weights are being restored from a saved checkpoint instead, which keeps
+    inference fully offline.
+    """
+    weights = models.ResNet18_Weights.IMAGENET1K_V1 if pretrained else None
     backbone = models.resnet18(weights=weights)
     backbone.fc = nn.Identity()
     for param in backbone.parameters():

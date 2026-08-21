@@ -13,7 +13,13 @@
 2. score=0.6756 doc=`doc_exchange_policy`: "Apparel and footwear items are eligible for a one-time size or color exchange within 30 days of delivery, subject to stock availability."
 3. score=0.5950 doc=`doc_return_home`: "Home and furniture items can be returned within 7 days of delivery."
 
-**[Output-side groundedness guardrail]** top_score=0.8650 >= threshold=0.35 -> GROUNDED, answering
+**[Output-side groundedness guardrail]** two signals, both required:
+
+- Similarity score: 0.8650
+- Required threshold: 0.37 -> PASS
+- Scope-coverage score (weakest salient term `days`): 1.0000
+- Required threshold: 0.38 -> PASS
+- **Decision: ANSWERED**
 
 **Agent response (MOCK_LLM, structured JSON):**
 ```json

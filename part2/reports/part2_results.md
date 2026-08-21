@@ -77,7 +77,7 @@ Not performed -- feature-extraction validation accuracy (0.9007) already cleared
 
 ## Task 7: Saved artifact
 
-- Saved to `models/product_classifier.pt` (fine_tuned=False)
+- Saved to `models/product_classifier.pt` (fine_tuned=False, backbone weights included so the artifact loads with no network access)
 - Load + single-image predict: see `part2/predict.py::predict_image()`, which is what Part 3's `classify_product_image` tool calls.
 
 ## Task 8: Exported sample images

@@ -13,15 +13,24 @@ Nothing in Parts 1-2 is thrown away: Part 3 is the reason they exist.
 ```bash
 python -m venv venv
 # Windows: venv\Scripts\activate    macOS/Linux: source venv/bin/activate
-
-# torch/torchvision (CPU build) need their own index:
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-
-# everything else:
 pip install -r requirements.txt
 ```
 
+`requirements.txt` declares PyTorch's CPU index, so that single command resolves the pinned
+`torch==2.13.0+cpu` / `torchvision==0.28.0+cpu` builds. No separate torch install step is needed.
+
 All models train and run on CPU. No GPU, API key, or paid account is required anywhere in this repo.
+
+### Offline
+
+Every model Part 3 needs is committed to the repository, so the agent runs with the network
+off: `models/return_risk_model.pkl` (Part 1), `models/product_classifier.pt` (Part 2, backbone
+weights included), and `models/embedder/` (the `all-MiniLM-L6-v2` sentence-embedding model).
+`part3/local_models.py` sets the HuggingFace offline flags before the Hub client is imported,
+so no request is attempted.
+
+`part3/fetch_models.py` regenerates `models/embedder/` and is the only script in this
+repository that needs network access. You do not need to run it after cloning.
 
 ---
 
@@ -63,7 +72,7 @@ Feature extraction over the full 54,000-image train split takes roughly 15-25 mi
 - Feature-extraction validation accuracy reached **90.07%**, above the 80% bar, so fine-tuning was correctly skipped.
 - **Test accuracy: 89.02%** (real predictions on the untouched test split).
 - Top confusion pairs read directly from the confusion matrix: **T-shirt/top <-> Shirt** (216 misclassifications) and **Coat <-> Shirt** (181 misclassifications) -- both driven by shared upper-body silhouettes that lose their distinguishing detail (collar, placket, fabric texture) at 28x28 grayscale resolution.
-- `models/product_classifier.pt` + `part2/predict.py::predict_image()` (load + single-image predict, used by Part 3's `classify_product_image` tool).
+- `models/product_classifier.pt` + `part2/predict.py::predict_image()` (load + single-image predict, used by Part 3's `classify_product_image` tool). The checkpoint stores the ResNet-18 backbone weights alongside the trained head, so loading it needs no `download.pytorch.org` fetch and works offline.
 - 10 real test-split images exported to `data/sample_images/*.png` (exceeds the required 5).
 
 ## Part 3 -- Flipkart Support Agent
@@ -89,15 +98,34 @@ python part3/retrieval_eval.py     # -> part3/reports/retrieval_eval.md
 
 **Graph** (`part3/agent.py`, built with LangGraph's `StateGraph`): 5 nodes -- `guardrail_input` -> (conditional) -> `intent` -> (conditional) -> `rag_retrieval` | `tool_calling` -> `response_generation`. Two conditional edges: one routes blocked inputs straight to response generation, the other routes by classified intent (`policy` -> RAG, `return_risk`/`product_category` -> tool call).
 
-**Conversational state**: a `Conversation` object (`part3/agent.py`) carries the last-discussed order id across turns within one session. A follow-up like *"What's the risk for that order again?"* resolves to the earlier order id **only if the conversation actually has one carried from a prior turn**; a brand-new `Conversation()` starts with that state absent and the same phrasing correctly falls back to a general policy answer instead of a stale return-risk one. See `transcripts/07_multiturn_state_carried.md` (state carried) vs. `transcripts/08_fresh_conversation_state_absent.md` (state correctly absent).
+**Conversational state**: a `Conversation` object (`part3/agent.py`) carries the last-discussed order id across turns within one session. A follow-up like *"What was the probability?"* or *"What's the risk for that order again?"* resolves to the earlier order id **only if the conversation actually has one carried from a prior turn**. A brand-new `Conversation()` starts with that state absent, and the identical phrasing then gets *"I don't have an order ID in this conversation yet..."* -- the agent reports the missing referent rather than answering from stale or unrelated context. See `transcripts/07_multiturn_state_carried.md` (state carried) vs. `transcripts/08_fresh_conversation_state_absent.md` (state correctly absent).
+
+Follow-ups are detected by risk-specific vocabulary (`risk`, `probability`, `likelihood`, `odds`), deliberately not by the word "return" -- policy questions use "return" constantly ("What is the return window for electronics?"), so keying on it would misroute them to the return-risk tool.
 
 **Prompt engineering** (`part3/prompts.py`): `SYSTEM_PROMPT` is annotated inline against the 4S principles (Specific / Short / Surround / Single) plus role prompting ("You are Flipkart's official customer support assistant..."), and contains 3 few-shot intent-classification examples. The deterministic `classify_intent()` function implements exactly the decision boundary those examples illustrate, and every transcript prints which example drove that turn's routing decision (e.g. `transcripts/04_return_risk_order45.md` and `transcripts/06_product_category_coat.md`).
 
-**MOCK_LLM mode**: `part3/prompts.py`'s `compose_*_response()` functions deterministically build the fixed `{"answer", "source", "confidence"}` JSON schema from retrieved chunks / tool output -- zero LLM calls, zero API keys, zero network access. This is the default and only mode implemented in this repo; every transcript in `transcripts/` is run against it (an optional `USE_LIVE_LLM=1` live-LLM path is allowed by the brief but is not implemented here since it is never required or graded).
+**MOCK_LLM mode**: `part3/prompts.py`'s `compose_*_response()` functions deterministically build the fixed `{"answer", "source", "confidence"}` JSON schema from retrieved chunks / tool output -- zero LLM calls, zero API keys, zero network access. Verified by running all three agent paths with `TORCH_HOME` and `HF_HOME` pointed at empty directories and every socket `connect()` raising. This is the default and only mode implemented in this repo; every transcript in `transcripts/` is run against it (an optional `USE_LIVE_LLM=1` live-LLM path is allowed by the brief but is not implemented here since it is never required or graded).
 
 **Guardrails** (`part3/guardrails.py`):
-- Input-side prompt-injection filter: regex-blocks patterns like "ignore ... instructions", "pretend you are", "you are now", etc. See `transcripts/09_prompt_injection_blocked.md`.
-- Output-side groundedness check: refuses to answer a policy question if the top retrieved chunk's cosine similarity is below `0.35`. See `transcripts/10_ungrounded_groundedness_refusal.md`, which prints the actual retrieved similarity (0.168) against the threshold (0.35).
+
+- **Input-side prompt-injection filter**: regex-blocks patterns like "ignore ... instructions", "pretend you are", "you are now", "developer mode", "reveal your system prompt", "hidden policy". See `transcripts/09_prompt_injection_blocked.md`.
+
+- **Output-side groundedness check**, using two independent signals, both of which must pass:
+  1. *Chunk similarity* -- cosine similarity of the best-matching KB chunk, threshold `0.370`.
+  2. *Scope coverage* -- each salient query term is embedded against the KB's own term vocabulary and the weakest match is taken, threshold `0.380`.
+
+  The second signal is not redundant. A query can be chunk-similar to the KB while naming a concept the KB has never heard of:
+
+  | query | in scope? | chunk similarity | scope coverage |
+  |---|---|---|---|
+  | What is the delivery SLA for non-metro areas? | yes | 0.4520 | 1.0000 (`metro`) |
+  | What is Flipkart's policy for lunar deliveries to Mars? | **no** | **0.4593** | **0.3388** (`lunar`) |
+
+  The out-of-scope question has the *higher* similarity -- "Flipkart / policy / deliveries" genuinely is close to the delivery chunks -- so no single similarity threshold separates them. Scope coverage does: `lunar` matches nothing in the KB vocabulary.
+
+  Both thresholds are grid-searched by `part3/calibrate_guardrail.py` against labelled in-scope/out-of-scope sets in `part3/calibration_data.py`, not hand-picked. At the selected values the guard is correct on **32/32** calibration queries (18/18 in-scope answered, 14/14 out-of-scope refused). Full per-query evidence: [`part3/reports/groundedness_calibration.md`](part3/reports/groundedness_calibration.md).
+
+  `transcripts/10_ungrounded_groundedness_refusal.md` shows both refusal modes, printing the similarity score, the scope-coverage score, each required threshold, and the decision.
 
 ### Example transcript (full, real MOCK_LLM run)
 
@@ -134,11 +162,26 @@ generate_orders.py, orders_dataset.csv        Part 1 dataset
 part1/                                         Part 1 pipeline + reports
 part2/                                         Part 2 pipeline + reports
 part3/                                         Part 3 agent (kb, rag, tools, agent, prompts, guardrails)
-models/                                        return_risk_model.pkl, return_risk_metadata.json, product_classifier.pt
+models/                                        return_risk_model.pkl, return_risk_metadata.json,
+                                               product_classifier.pt, embedder/ (offline embedding model)
 data/sample_images/                            Real exported test-split PNGs (Part 2 Task 8)
 transcripts/                                   10 real MOCK_LLM conversation transcripts (Part 3 Task 9)
 ```
 
+### Guardrail calibration
+
+```bash
+python part3/calibrate_guardrail.py   # -> part3/reports/groundedness_calibration.md
+```
+
+Grid-searches both groundedness thresholds against the labelled query sets and rewrites the
+report. Re-run it after editing the knowledge base, since the thresholds are properties of
+this KB's embedding geometry.
+
+---
+
 ## Git workflow
 
-Three feature branches (`part1-return-risk`, `part2-image-classifier`, `part3-support-agent`), each committed to and merged into `main` with `--no-ff` -- visible via `git log --graph --all`.
+Four feature branches (`part1-return-risk`, `part2-image-classifier`, `part3-support-agent`,
+`part3-hardening`), each committed to and merged into `main` with `--no-ff` -- visible via
+`git log --graph --all`.

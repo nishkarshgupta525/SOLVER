@@ -313,16 +313,25 @@ def main():
     # ---------------- Task 7: Save artifact ----------------
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     artifact_path = MODELS_DIR / "product_classifier.pt"
+    # The backbone weights are always saved, not just when fine-tuned. With
+    # backbone_state_dict=None the artifact only holds the Linear(512, 10) head, so loading
+    # it rebuilds the backbone from torchvision's pretrained weights -- a ~46 MB download
+    # from download.pytorch.org. That makes the saved model unusable offline and on any
+    # machine with a cold torch cache. Storing the backbone makes the checkpoint
+    # self-contained.
     torch.save({
         "head_state_dict": final_head.state_dict(),
-        "backbone_state_dict": final_backbone.state_dict() if fine_tuned else None,
+        "backbone_state_dict": final_backbone.state_dict(),
         "fine_tuned": fine_tuned,
         "class_names": CLASS_NAMES,
         "image_size": 224,
         "test_accuracy": test_accuracy,
     }, artifact_path)
     report_lines.append("## Task 7: Saved artifact\n")
-    report_lines.append(f"- Saved to `models/product_classifier.pt` (fine_tuned={fine_tuned})")
+    report_lines.append(
+        f"- Saved to `models/product_classifier.pt` (fine_tuned={fine_tuned}, "
+        "backbone weights included so the artifact loads with no network access)"
+    )
     report_lines.append(
         "- Load + single-image predict: see `part2/predict.py::predict_image()`, which is what "
         "Part 3's `classify_product_image` tool calls.\n"
